@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Elden Web3D — 灰烬熔炉骑士 | Souls-like Combat Prototype</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0a0908; color: #e6dec8;
+      font-family: "Cinzel", "Noto Serif SC", "Songti SC", Georgia, serif;
+    }
+    #game-canvas { display: block; width: 100%; height: 100%; }
+
+    /* Vignette & Damage Flash */
+    #vignette {
+      position: fixed; inset: 0; pointer-events: none;
+      background: radial-gradient(circle at center, transparent 55%, rgba(0,0,0,0.72) 100%);
+      transition: background 0.15s ease;
+    }
+    #damage-flash {
+      position: fixed; inset: 0; pointer-events: none;
+      background: radial-gradient(circle at center, transparent 40%, rgba(165, 22, 22, 0.55) 100%);
+      opacity: 0; transition: opacity 0.12s ease-out;
+    }
+
+    /* HUD Top-Left: Player Status */
+    #player-hud {
+      position: fixed; top: 24px; left: 28px;
+      display: flex; flex-direction: column; gap: 7px;
+      pointer-events: none; z-index: 10;
+    }
+    .bar-row { display: flex; align-items: center; gap: 10px; }
+    .bar-label {
+      width: 24px; font-size: 11px; letter-spacing: 1px;
+      color: #b8aa8c; text-shadow: 0 1px 3px #000;
+    }
+    .bar-frame {
+      position: relative; height: 12px;
+      background: rgba(15, 13, 11, 0.85);
+      border: 1px solid rgba(168, 143, 94, 0.45);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.7), inset 0 1px 3px rgba(0,0,0,0.9);
+    }
+    #hp-frame { width: 290px; height: 14px; }
+    #stamina-frame { width: 240px; height: 11px; }
+    .bar-trail {
+      position: absolute; top: 0; left: 0; bottom: 0;
+      background: #d4a64a; transition: width 0.45s ease-out;
+    }
+    .bar-fill {
+      position: absolute; top: 0; left: 0; bottom: 0;
+      transition: width 0.06s linear;
+    }
+    #hp-fill { background: linear-gradient(90deg, #6b1414, #a82424 70%, #c93b3b); }
+    #stamina-fill { background: linear-gradient(90deg, #27592d, #3f8a45 70%, #57ad5a); }
+
+    /* Flask & Quick Status */
+    #flask-row {
+      margin-top: 8px; display: flex; align-items: center; gap: 12px;
+    }
+    #flask-box {
+      width: 46px; height: 54px;
+      background: rgba(18, 15, 12, 0.85);
+      border: 1px solid rgba(196, 165, 98, 0.55);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.7);
+      position: relative;
+    }
+    #flask-icon {
+      width: 20px; height: 26px; border-radius: 4px 4px 10px 10px;
+      background: linear-gradient(180deg, #f3a83b 0%, #c43124 45%, #751313 100%);
+      border: 1px solid #e6c67c;
+      box-shadow: 0 0 10px rgba(220, 90, 40, 0.5);
+    }
+    #flask-count {
+      position: absolute; bottom: 2px; right: 5px;
+      font-size: 13px; font-weight: bold; color: #f5e6c4; text-shadow: 0 1px 3px #000;
+    }
+    #flask-hint {
+      font-size: 12px; color: #b8aa8c; text-shadow: 0 1px 2px #000;
+    }
+
+    /* HUD Bottom-Center: Boss Bar */
+    #boss-hud {
+      position: fixed; bottom: 38px; left: 50%; transform: translateX(-50%);
+      width: min(760px, 84vw); pointer-events: none; z-index: 10;
+      opacity: 0; transition: opacity 0.6s ease;
+    }
+    #boss-hud.visible { opacity: 1; }
+    #boss-name {
+      font-size: 17px; letter-spacing: 2px; margin-bottom: 6px;
+      color: #ede2c6; text-shadow: 0 2px 6px #000;
+      display: flex; justify-content: space-between; align-items: baseline;
+    }
+    #boss-phase-tag { font-size: 12px; color: #e09145; letter-spacing: 1px; }
+    #boss-hp-frame {
+      position: relative; width: 100%; height: 14px;
+      background: rgba(14, 11, 10, 0.88);
+      border: 1px solid rgba(189, 158, 98, 0.55);
+      box-shadow: 0 4px 14px rgba(0,0,0,0.85);
+    }
+    #boss-hp-trail {
+      position: absolute; top: 0; left: 0; bottom: 0; width: 100%;
+      background: #d8a23e; transition: width 0.65s ease-out;
+    }
+    #boss-hp-fill {
+      position: absolute; top: 0; left: 0; bottom: 0; width: 100%;
+      background: linear-gradient(90deg, #5e1111, #9e1f1f 65%, #c73228);
+      transition: width 0.08s linear;
+    }
+    #boss-dmg-num {
+      position: absolute; right: 0; top: 18px;
+      font-size: 14px; color: #f0cf7d; text-shadow: 0 1px 4px #000;
+      opacity: 0; transition: opacity 0.25s ease;
+    }
+
+    /* Lock-on Reticle */
+    #lock-reticle {
+      position: fixed; width: 28px; height: 28px;
+      margin-left: -14px; margin-top: -14px;
+      pointer-events: none; z-index: 9; display: none;
+    }
+    #lock-reticle::before {
+      content: ""; position: absolute; inset: 4px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 228, 156, 0.9);
+      box-shadow: 0 0 12px rgba(255, 200, 90, 0.9), inset 0 0 6px rgba(255, 220, 120, 0.8);
+    }
+    #lock-reticle::after {
+      content: ""; position: absolute; left: 50%; top: 50%;
+      width: 6px; height: 6px; margin: -3px 0 0 -3px;
+      border-radius: 50%; background: #fff6d6;
+    }
+
+    /* Controls Guide Top-Right */
+    #controls-panel {
+      position: fixed; top: 20px; right: 24px;
+      background: rgba(14, 12, 10, 0.72);
+      border: 1px solid rgba(168, 143, 94, 0.35);
+      padding: 12px 16px; border-radius: 4px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12px; line-height: 1.7; color: #cfc3a8;
+      z-index: 12; backdrop-filter: blur(4px);
+    }
+    #controls-panel h4 {
+      font-size: 12px; color: #e8cf8e; margin-bottom: 6px;
+      letter-spacing: 1px; border-bottom: 1px solid rgba(168,143,94,0.25); padding-bottom: 4px;
+    }
+    .key {
+      display: inline-block; padding: 0 5px; margin-right: 4px;
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(212,185,120,0.4);
+      border-radius: 3px; color: #f5e6c4; font-size: 11px;
+    }
+    #iframe-badge {
+      position: fixed; left: 50%; top: 22%; transform: translateX(-50%);
+      font-size: 14px; letter-spacing: 3px; color: #9be7ff;
+      text-shadow: 0 0 12px rgba(100, 210, 255, 0.9);
+      pointer-events: none; opacity: 0; transition: opacity 0.2s ease;
+      z-index: 15;
+    }
+
+    /* Start / Death / Victory Banners */
+    #overlay-screen {
+      position: fixed; inset: 0; z-index: 20;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: rgba(6, 5, 4, 0.72); backdrop-filter: blur(3px);
+      transition: opacity 0.4s ease;
+    }
+    #overlay-screen.hidden, #pause-screen.hidden { opacity: 0 !important; pointer-events: none !important; }
+    #banner-box {
+      width: 100%; padding: 36px 20px;
+      background: linear-gradient(180deg, transparent, rgba(0,0,0,0.88) 25%, rgba(0,0,0,0.88) 75%, transparent);
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+    }
+    #banner-title {
+      font-size: clamp(32px, 5vw, 58px); letter-spacing: 8px;
+      color: #d6b365; text-shadow: 0 0 24px rgba(214, 179, 101, 0.45);
+      margin-bottom: 10px;
+    }
+    #banner-title.died {
+      color: #a82222; text-shadow: 0 0 28px rgba(180, 30, 30, 0.65);
+    }
+    #banner-sub {
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 14px; color: #b8aa8c; max-width: 520px; line-height: 1.6; margin-bottom: 26px;
+    }
+    #start-btn {
+      padding: 12px 38px; font-size: 15px; letter-spacing: 3px;
+      background: rgba(30, 24, 18, 0.9); color: #f2dfb3;
+      border: 1px solid #c9a659; cursor: pointer;
+      font-family: inherit; transition: all 0.2s ease;
+      box-shadow: 0 0 18px rgba(201, 166, 89, 0.25);
+    }
+    #start-btn:hover {
+      background: rgba(168, 128, 52, 0.3);
+      box-shadow: 0 0 28px rgba(214, 179, 101, 0.55);
+      transform: translateY(-1px);
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="vignette"></div>
+  <div id="damage-flash"></div>
+  <div id="lock-reticle"></div>
+  <div id="iframe-badge">DODGE · 无敌帧闪避</div>
+
+  <!-- Player HUD -->
+  <div id="player-hud">
+    <div class="bar-row">
+      <span class="bar-label">HP</span>
+      <div class="bar-frame" id="hp-frame">
+        <div class="bar-trail" id="hp-trail" style="width: 100%"></div>
+        <div class="bar-fill" id="hp-fill" style="width: 100%"></div>
+      </div>
+    </div>
+    <div class="bar-row">
+      <span class="bar-label">SP</span>
+      <div class="bar-frame" id="stamina-frame">
+        <div class="bar-trail" id="stamina-trail" style="width: 100%"></div>
+        <div class="bar-fill" id="stamina-fill" style="width: 100%"></div>
+      </div>
+    </div>
+    <div id="flask-row">
+      <div id="flask-box">
+        <div id="flask-icon"></div>
+        <span id="flask-count">3</span>
+      </div>
+      <span id="flask-hint"><span class="key">R</span> 圣杯瓶回血</span>
+    </div>
+  </div>
+
+  <!-- Controls -->
+  <div id="controls-panel">
+    <h4>操作指南 · CONTROLS</h4>
+    <div><span class="key">W A S D</span> 移动 / <span class="key">按住 Shift</span> 疾跑</div>
+    <div><span class="key">Space</span> 翻滚（含无敌帧 i-frames）</div>
+    <div><span class="key">左键 / J</span> 轻攻击（三段连击）</div>
+    <div><span class="key">右键 / K</span> 重攻击（高削韧）</div>
+    <div><span class="key">Tab / Q</span> 锁定 / 解除锁定 Boss</div>
+    <div><span class="key">R</span> 喝红露滴圣杯瓶</div>
+    <div><span class="key">P</span> 暂停 / 继续游戏</div>
+    <div><span class="key">鼠标移动</span> 旋转视角（点击画面锁定鼠标）</div>
+  </div>
+
+  <!-- Boss HUD -->
+  <div id="boss-hud">
+    <div id="boss-name">
+      <span>深渊鲸歌 · DeepSeek Maiden</span>
+      <span id="boss-phase-tag">PHASE I</span>
+    </div>
+    <div id="boss-hp-frame">
+      <div id="boss-dmg-num">-0</div>
+      <div id="boss-hp-trail"></div>
+      <div id="boss-hp-fill"></div>
+    </div>
+  </div>
+
+  <!-- Start / End Banner -->
+  <div id="overlay-screen">
+    <div id="banner-box">
+      <div id="banner-title">ELDEN WEB3D</div>
+      <div id="banner-sub">
+        Web3D 魂系 Boss 战原型：体验<strong>翻滚无敌帧 (i-frames)</strong>、<strong>精力管理</strong>、<strong>视角锁定</strong>、<strong>轻重攻击连段</strong>与<strong>Boss 慢刀前摇</strong>。<br>
+        点击下方按钮进入雾门，鼠标将锁定以控制视角（按 Esc 可随时呼出鼠标）。
+      </div>
+      <button id="start-btn">穿越雾门 · ENTER FOG GATE</button>
+    </div>
+  </div>
+
+  <!-- Pause Menu -->
+  <div id="pause-screen" class="hidden" style="position:fixed;inset:0;z-index:22;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(8,8,10,0.68);backdrop-filter:blur(4px);transition:opacity 0.2s ease;">
+    <div style="text-align:center;padding:32px 48px;background:rgba(16,14,12,0.92);border:1px solid rgba(201,166,89,0.5);box-shadow:0 12px 40px rgba(0,0,0,0.85);">
+      <div style="font-size:34px;letter-spacing:6px;color:#d6b365;margin-bottom:10px;">PAUSED · 已暂停</div>
+      <div style="font-family:system-ui,sans-serif;font-size:13px;color:#b8aa8c;margin-bottom:24px;">按 <span class="key">P</span> 键或点击下方按钮继续战斗</div>
+      <div style="display:flex;gap:16px;justify-content:center;">
+        <button id="resume-btn" style="padding:10px 28px;font-size:14px;letter-spacing:2px;background:rgba(40,32,22,0.95);color:#f2dfb3;border:1px solid #c9a659;cursor:pointer;font-family:inherit;">继续战斗 · RESUME</button>
+        <button id="restart-btn" style="padding:10px 28px;font-size:14px;letter-spacing:2px;background:rgba(30,22,20,0.95);color:#d9c8a9;border:1px solid rgba(201,166,89,0.45);cursor:pointer;font-family:inherit;">重新开始 · RESTART</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

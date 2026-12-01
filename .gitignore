@@ -1,0 +1,9 @@
+node_modules/
+assets/cathedral_pillar.glb
+assets/cathedral_candelabra.glb
+assets/cathedral_pew.glb
+assets/deepseek_boss.glb
+assets/deepseek_boss_apose.glb
+assets/deepseek_boss_mixamo.zip
+assets/mixamo_upload/
+assets/*.png
