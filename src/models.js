@@ -3,6 +3,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 export const ARENA_HALF_W = 14.2;
 export const ARENA_HALF_L = 19.5;
+
+function makeProgressHandler(loadingManager, url) {
+  return (xhr) => {
+    if (xhr.lengthComputable && xhr.total > 0) {
+      loadingManager?.onAssetProgress?.(url, xhr.loaded, xhr.total);
+    }
+  };
+}
 export const ARENA_RADIUS = 20; // kept for legacy camera clamp
 
 /**
@@ -44,7 +52,7 @@ function normalizeGLB(model, targetHeight) {
  * Builds a Medieval Gothic Cathedral Boss Arena using Hunyuan3D-2 .glb pillars & altar
  * combined with procedural Gothic arches, stained-glass rose window, and red carpet nave.
  */
-export function createArena(scene) {
+export function createArena(scene, loadingManager = THREE.DefaultLoadingManager) {
   scene.background = new THREE.Color(0x10131c);
   scene.fog = new THREE.FogExp2(0x10131c, 0.015);
 
@@ -70,7 +78,7 @@ export function createArena(scene) {
   warmRim.position.set(-12, 12, 18);
   scene.add(warmRim);
 
-  const texLoader = new THREE.TextureLoader();
+  const texLoader = new THREE.TextureLoader(loadingManager);
   function loadTiledTex(url, rx, ry) {
     const t = texLoader.load(url);
     t.wrapS = THREE.RepeatWrapping;
@@ -254,7 +262,7 @@ export function createArena(scene) {
   });
 
   // Load Hunyuan3D-2 Gothic Altar GLB at the head of the nave (no shadow-casting for fast FPS)
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
   pillars.push({ x: 0, z: -17.2, r: 2.1 }); // Altar collision
   loader.load(
     './assets/cathedral_altar.glb',
@@ -269,7 +277,7 @@ export function createArena(scene) {
       scene.add(altarLight);
       console.log('Loaded Hunyuan3D-2 Cathedral Altar');
     },
-    undefined,
+    makeProgressHandler(loadingManager, './assets/cathedral_altar.glb'),
     (err) => console.error('Failed to load cathedral_altar.glb:', err)
   );
 
@@ -288,7 +296,7 @@ export function createArena(scene) {
       });
       console.log('Loaded Hunyuan3D-2 Cathedral Statues');
     },
-    undefined,
+    makeProgressHandler(loadingManager, './assets/cathedral_statue.glb'),
     (err) => console.error('Failed to load cathedral_statue.glb:', err)
   );
 
@@ -469,7 +477,7 @@ export function createPlayerModel() {
 /**
  * Loads the Hunyuan3D-2 DeepSeek Whale-Maid Boss (.glb) with a floating Abyssal Greatsword.
  */
-export function createBossModel() {
+export function createBossModel(loadingManager = THREE.DefaultLoadingManager) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   body.position.y = 1.65;
@@ -520,7 +528,7 @@ export function createBossModel() {
   body.add(rightArm);
 
   // Load realistic Phase 1 Greatsword & Phase 2 Abyssal Trident-Halberd GLBs
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
   const w1Ready = new Promise((resolve) => {
     loader.load(
       './assets/weapon_phase1.glb',
@@ -532,7 +540,7 @@ export function createBossModel() {
         console.log('Loaded Phase 1 Greatsword GLB');
         resolve();
       },
-      undefined,
+      makeProgressHandler(loadingManager, './assets/weapon_phase1.glb'),
       (err) => { console.error('Failed to load weapon_phase1.glb:', err); resolve(); }
     );
   });
@@ -548,7 +556,7 @@ export function createBossModel() {
         console.log('Loaded Phase 2 Abyssal Trident GLB');
         resolve();
       },
-      undefined,
+      makeProgressHandler(loadingManager, './assets/weapon_phase2.glb'),
       (err) => { console.error('Failed to load weapon_phase2.glb:', err); resolve(); }
     );
   });
@@ -571,10 +579,15 @@ export function createBossModel() {
     }
   }
 
-  // Load SkinTokens Rigged DeepSeek GLB character mesh (23 bones: bone_0..bone_22)
+  // Load SkinTokens Rigged DeepSeek GLB character mesh (23 bones: bone_0..bone_22) + Mixamo test clip
   const bones = {};
+  const animState = {
+    mixer: null,
+    actions: {},
+    activeAction: null,
+  };
   loader.load(
-    './assets/deepseek_boss_rigged.glb',
+    './assets/deepseek_boss_kimodo_pack.glb',
     (gltf) => {
       const wrapper = normalizeGLB(gltf.scene, 2.75);
       wrapper.position.y = -1.65;
@@ -586,6 +599,14 @@ export function createBossModel() {
           bones[obj.name] = obj;
         }
       });
+
+      if (gltf.animations && gltf.animations.length > 0) {
+        animState.mixer = new THREE.AnimationMixer(gltf.scene);
+        for (const clip of gltf.animations) {
+          animState.actions[clip.name] = animState.mixer.clipAction(clip);
+        }
+        console.log('Loaded Boss animations:', Object.keys(animState.actions));
+      }
 
       // Attach the glowing Abyssal Greatsword to her right hand bone (bone_14) if present
       if (bones.bone_14) {
@@ -600,9 +621,9 @@ export function createBossModel() {
       torso.add(wrapper);
       console.log('Loaded SkinTokens Rigged DeepSeek Boss GLB:', Object.keys(bones).length, 'bones');
     },
-    undefined,
+    makeProgressHandler(loadingManager, './assets/deepseek_boss_kimodo_pack.glb'),
     (err) => {
-      console.error('Failed to load deepseek_boss_rigged.glb:', err);
+      console.error('Failed to load deepseek_boss_mixamo_test.glb:', err);
     }
   );
 
@@ -622,6 +643,7 @@ export function createBossModel() {
     leftLeg,
     rightLeg,
     bones,
+    animState,
     phase1WeaponGroup,
     phase2WeaponGroup,
     weaponsReady,

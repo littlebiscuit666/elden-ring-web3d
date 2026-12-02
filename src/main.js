@@ -20,6 +20,9 @@ const damageFlash = document.getElementById('damage-flash');
 const overlayScreen = document.getElementById('overlay-screen');
 const bannerTitle = document.getElementById('banner-title');
 const bannerSub = document.getElementById('banner-sub');
+const loadingContainer = document.getElementById('loading-container');
+const loadingLabel = document.getElementById('loading-label');
+const loadingFill = document.getElementById('loading-fill');
 const startBtn = document.getElementById('start-btn');
 const pauseScreen = document.getElementById('pause-screen');
 const resumeBtn = document.getElementById('resume-btn');
@@ -41,27 +44,78 @@ const camFillLight = new THREE.PointLight(0xdce6ff, 1.35, 22, 1.4);
 camera.add(camFillLight);
 scene.add(camera);
 
-const arena = createArena(scene);
+// --- Asset Loading Manager (gates fog-gate entry until all models/textures/shaders are ready) ---
+let assetsReady = false;
+const loadingManager = new THREE.LoadingManager();
+const inFlightProgress = new Map();
+let trackedLoaded = 0;
+let trackedTotal = 1;
+
+function refreshLoadingUI(statusText) {
+  if (assetsReady) return;
+  let partial = 0;
+  for (const frac of inFlightProgress.values()) partial += frac;
+  const pct = Math.min(99, Math.round(((trackedLoaded + partial) / Math.max(1, trackedTotal)) * 100));
+  loadingFill.style.width = `${pct}%`;
+  loadingLabel.textContent = statusText || `正在加载模型与贴图... ${pct}%`;
+}
+
+loadingManager.onStart = (url, itemsLoaded, itemsTotal) => {
+  trackedLoaded = itemsLoaded;
+  trackedTotal = itemsTotal;
+  if (!inFlightProgress.has(url)) inFlightProgress.set(url, 0);
+  refreshLoadingUI();
+};
+
+loadingManager.onAssetProgress = (url, loaded, total) => {
+  inFlightProgress.set(url, Math.min(0.99, loaded / Math.max(1, total)));
+  refreshLoadingUI();
+};
+
+loadingManager.onProgress = (url, itemsLoaded, itemsTotal) => {
+  trackedLoaded = itemsLoaded;
+  trackedTotal = itemsTotal;
+  inFlightProgress.delete(url);
+  refreshLoadingUI();
+};
+
+loadingManager.onError = (url) => {
+  console.warn('Asset failed to load:', url);
+  inFlightProgress.delete(url);
+};
+
+const arena = createArena(scene, loadingManager);
 const playerModel = createPlayerModel();
 scene.add(playerModel.root);
 
-const bossModel = createBossModel();
+const bossModel = createBossModel(loadingManager);
 scene.add(bossModel.root);
 
-// Pre-compile shaders for both Phase 1 & Phase 2 weapons once loaded, then hide Phase 2 weapon
-bossModel.weaponsReady?.then(async () => {
-  const prevP1 = bossModel.phase1WeaponGroup.visible;
-  const prevP2 = bossModel.phase2WeaponGroup.visible;
-  bossModel.phase1WeaponGroup.visible = true;
-  bossModel.phase2WeaponGroup.visible = true;
-  if (renderer.compileAsync) {
-    await renderer.compileAsync(scene, camera);
-  } else {
-    renderer.compile(scene, camera);
-  }
-  bossModel.phase1WeaponGroup.visible = prevP1;
-  bossModel.phase2WeaponGroup.visible = prevP2;
-});
+const shaderCompileReady = bossModel.weaponsReady
+  ? bossModel.weaponsReady.then(async () => {
+      const prevP1 = bossModel.phase1WeaponGroup.visible;
+      const prevP2 = bossModel.phase2WeaponGroup.visible;
+      bossModel.phase1WeaponGroup.visible = true;
+      bossModel.phase2WeaponGroup.visible = true;
+      if (renderer.compileAsync) {
+        await renderer.compileAsync(scene, camera);
+      } else {
+        renderer.compile(scene, camera);
+      }
+      bossModel.phase1WeaponGroup.visible = prevP1;
+      bossModel.phase2WeaponGroup.visible = prevP2;
+    })
+  : Promise.resolve();
+
+loadingManager.onLoad = async () => {
+  refreshLoadingUI('正在预编译着色器... 99%');
+  await shaderCompileReady;
+  assetsReady = true;
+  loadingFill.style.width = '100%';
+  loadingLabel.textContent = '加载完成 · READY 100%';
+  startBtn.disabled = false;
+  startBtn.textContent = '穿越雾门 · ENTER FOG GATE';
+};
 
 // --- VFX Pool (Pooled Sparks & Shared Shockwave Rings) ---
 const vfxList = [];
@@ -466,6 +520,12 @@ function resetGame() {
   bossModel.weaponLight.intensity = 2.5;
   bossModel.root.position.copy(boss.pos);
   bossModel.root.rotation.y = boss.yaw;
+  bossModel.body.rotation.x = 0;
+  if (bossModel.animState) {
+    bossModel.animState.activeAction?.stop();
+    bossModel.animState.activeAction = null;
+    bossModel.animState.activeClipName = null;
+  }
 
   for (let i = abyssWaves.length - 1; i >= 0; i--) {
     const w = abyssWaves[i];
@@ -492,6 +552,7 @@ function resetGame() {
 
   bossHud.classList.add('visible');
   overlayScreen.classList.add('hidden');
+  loadingContainer.classList.add('hidden');
   updateHUD();
 }
 
@@ -534,8 +595,47 @@ window.addEventListener('keydown', (e) => {
     tryOrBufferAction('heal');
   } else if (code === 'Tab' || code === 'KeyQ') {
     isLockedOn = !isLockedOn;
+  } else if (code === 'KeyM') {
+    toggleMixamoPreview();
   }
 });
+
+let mixamoPreviewMode = false;
+let kimodoClipIndex = -1;
+const KIMODO_CLIP_ORDER = ['Boss_Kimodo_Dance', 'Boss_Kimodo_Fall', 'Boss_Kimodo_Slash'];
+
+function toggleMixamoPreview() {
+  const anim = bossModel?.animState;
+  if (!anim || !anim.mixer) {
+    console.warn('Boss Kimodo animation not loaded yet');
+    return;
+  }
+  const available = KIMODO_CLIP_ORDER.filter((n) => anim.actions[n]);
+  const clipNames = available.length > 0 ? available : Object.keys(anim.actions);
+  if (clipNames.length === 0) return;
+
+  if (anim.activeAction) {
+    anim.activeAction.stop();
+    anim.activeAction = null;
+  }
+
+  kimodoClipIndex += 1;
+  if (kimodoClipIndex >= clipNames.length) {
+    kimodoClipIndex = -1;
+    mixamoPreviewMode = false;
+    console.log('[Kimodo Preview] OFF: back to procedural skeleton');
+    return;
+  }
+
+  mixamoPreviewMode = true;
+  const clipName = clipNames[kimodoClipIndex];
+  const action = anim.actions[clipName];
+  anim.activeAction = action;
+  action.reset();
+  action.setLoop(THREE.LoopRepeat);
+  action.play();
+  console.log(`[Kimodo Preview] (${kimodoClipIndex + 1}/${clipNames.length}):`, clipName);
+}
 
 window.addEventListener('keyup', (e) => {
   keys[e.code] = false;
@@ -576,6 +676,7 @@ canvas.addEventListener('mousedown', (e) => {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 startBtn.addEventListener('click', () => {
+  if (!assetsReady) return;
   sound.init();
   gameRunning = true;
   gamePaused = false;
@@ -589,6 +690,7 @@ resumeBtn.addEventListener('click', () => {
 });
 
 restartBtn.addEventListener('click', () => {
+  if (!assetsReady) return;
   sound.init();
   gamePaused = false;
   pauseScreen.classList.add('hidden');
@@ -1468,10 +1570,102 @@ function updateBossSkeleton(dt, dist = 5) {
 }
 
 // --- Update Boss AI ---
-function updateBoss(dt) {
+function playBossKimodoClip(clipName, { loop = true, fade = 0.18, timeScale = 1.0 } = {}) {
+  const anim = bossModel?.animState;
+  if (!anim || !anim.mixer) return false;
+  const nextAction = anim.actions[clipName];
+  if (!nextAction) return false;
+
+  if (anim.activeClipName !== clipName) {
+    const prevAction = anim.activeAction;
+    nextAction.reset();
+    nextAction.setEffectiveWeight(1);
+    nextAction.setEffectiveTimeScale(timeScale);
+    if (loop) {
+      nextAction.setLoop(THREE.LoopRepeat);
+      nextAction.clampWhenFinished = false;
+    } else {
+      nextAction.setLoop(THREE.LoopOnce);
+      nextAction.clampWhenFinished = true;
+    }
+    nextAction.play();
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.crossFadeTo(nextAction, fade, true);
+    }
+    anim.activeAction = nextAction;
+    anim.activeClipName = clipName;
+  } else {
+    anim.activeAction.setEffectiveTimeScale(timeScale);
+  }
+  return true;
+}
+
+function updateBossKimodoAnim(dt, dist) {
+  const anim = bossModel?.animState;
+  if (!anim || !anim.mixer) return false;
+
+  let clipName = null;
+  let loop = true;
+  let fade = 0.2;
+  let timeScale = 1.0;
+
   if (boss.state === 'dead') {
-    bossModel.root.position.y = THREE.MathUtils.lerp(bossModel.root.position.y, -0.8, dt * 3);
-    bossModel.body.rotation.x = THREE.MathUtils.lerp(bossModel.body.rotation.x, -Math.PI / 2, dt * 4);
+    clipName = 'Boss_Kimodo_Fall';
+    loop = false;
+    fade = 0.15;
+  } else if (boss.state === 'stagger') {
+    clipName = 'Boss_Kimodo_Stagger';
+    loop = false;
+    fade = 0.12;
+    timeScale = 1.1;
+  } else if (boss.state === 'idle') {
+    if (dist > 3.6) {
+      clipName = 'Boss_Kimodo_Walk';
+      timeScale = boss.phase === 2 ? 1.25 : 1.0;
+    } else {
+      clipName = 'Boss_Kimodo_Idle';
+    }
+    loop = true;
+    fade = 0.25;
+  } else if (boss.state === 'sweep' || boss.state === 'spin_slash' || boss.state === 'trident_flurry') {
+    clipName = 'Boss_Kimodo_Sweep';
+    loop = false;
+    fade = 0.15;
+    timeScale = boss.phase === 2 ? 1.35 : 1.15;
+  } else if (boss.state === 'slam' || boss.state === 'lunge' || boss.state === 'tidal_leap' || boss.state === 'abyss_wave') {
+    clipName = 'Boss_Kimodo_Slash';
+    loop = false;
+    fade = 0.15;
+    timeScale = boss.phase === 2 ? 1.45 : 1.25;
+  }
+
+  if (clipName && playBossKimodoClip(clipName, { loop, fade, timeScale })) {
+    anim.mixer.update(dt);
+    return true;
+  }
+
+  // Fallback for states without a Kimodo clip (e.g. phase2 transition)
+  if (anim.activeAction) {
+    anim.activeAction.stop();
+    anim.activeAction = null;
+    anim.activeClipName = null;
+  }
+  return false;
+}
+
+function updateBoss(dt) {
+  if (mixamoPreviewMode && bossModel.animState?.mixer) {
+    bossModel.animState.mixer.update(dt);
+    bossModel.root.position.copy(boss.pos);
+    bossModel.root.rotation.y = boss.yaw;
+    return;
+  }
+
+  if (boss.state === 'dead') {
+    if (!updateBossKimodoAnim(dt, 0)) {
+      bossModel.root.position.y = THREE.MathUtils.lerp(bossModel.root.position.y, -0.8, dt * 3);
+      bossModel.body.rotation.x = THREE.MathUtils.lerp(bossModel.body.rotation.x, -Math.PI / 2, dt * 4);
+    }
     bossModel.weaponLight.intensity = THREE.MathUtils.lerp(bossModel.weaponLight.intensity, 0, dt * 3);
     return;
   }
@@ -1876,9 +2070,17 @@ function updateBoss(dt) {
   }
 
   resolveArenaCollisions(boss.pos, 1.15 * boss.scale);
-  updateBossSkeleton(dt, dist);
+  if (!updateBossKimodoAnim(dt, dist)) {
+    updateBossSkeleton(dt, dist);
+  }
   bossModel.root.position.copy(boss.pos);
   bossModel.root.rotation.y = boss.yaw;
+  bossModel.body.rotation.x = 0;
+  if (bossModel.animState) {
+    bossModel.animState.activeAction?.stop();
+    bossModel.animState.activeAction = null;
+    bossModel.animState.activeClipName = null;
+  }
 }
 
 function startBossAttack(type) {
